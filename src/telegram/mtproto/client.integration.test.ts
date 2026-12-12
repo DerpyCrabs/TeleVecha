@@ -11,7 +11,7 @@ const providePlatform = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.provide(BrowserCrypto.layer),
     Effect.provide(BrowserSocket.layerWebSocketConstructor),
-  ) as Effect.Effect<A, E>;
+  );
 
 describe('MTProto client construction', () => {
   it('follows a Telegram DC redirect during connection initialization', async () => {

@@ -77,6 +77,16 @@ test('virtualizes a complete dialog list and reuses avatar observation', async (
   });
   await expect(list.getByText('Virtual chat 1997', { exact: true })).toBeVisible();
   await expect.poll(() => rows.count()).toBeLessThan(80);
+  await expect(rows.last()).toHaveAttribute('aria-posinset', '2000');
+  await expect(rows.last()).toHaveAttribute('aria-setsize', '2000');
+  const search = page.getByPlaceholder('Search chats and people');
+  await search.fill('Virtual chat 1923');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Virtual chat 1923');
+  await expect(rows.first()).toHaveAttribute('aria-posinset', '1');
+  await expect(rows.first()).toHaveAttribute('aria-setsize', '1');
+  await search.clear();
+  await expect(rows.first()).toHaveAttribute('aria-setsize', '2000');
 });
 
 test('follows an outgoing chat beyond the virtualized viewport', async ({ page }) => {

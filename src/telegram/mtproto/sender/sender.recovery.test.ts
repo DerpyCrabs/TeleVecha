@@ -1,5 +1,5 @@
 import { BrowserCrypto } from '@effect/platform-browser';
-import { Effect, Queue, Stream } from 'effect';
+import { type Layer, type Scope, Effect, Queue, Stream } from 'effect';
 import { TestClock } from 'effect/testing';
 import * as Socket from 'effect/socket/Socket';
 import { describe, expect, it, vi } from 'vitest';
@@ -159,7 +159,13 @@ const makeServer = Effect.gen(function* () {
   return { sender, attempts, updates };
 });
 
-const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    Layer.Success<typeof BrowserCrypto.layer> | Socket.WebSocketConstructor | Scope.Scope
+  >,
+) =>
   Effect.runPromise(
     Effect.scoped(effect).pipe(
       Effect.provide(BrowserCrypto.layer),
@@ -167,7 +173,7 @@ const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.provideService(Socket.WebSocketConstructor, () => {
         throw new Error('Unexpected WebSocket');
       }),
-    ) as Effect.Effect<A, E>,
+    ),
   );
 
 describe('MTProto connection recovery', () => {

@@ -6666,7 +6666,7 @@ function makeMessagingEngineModule(
     pending: PendingSend[],
     draftReservation?: { peerId: string; text: string; revision?: number },
   ) {
-    if (pending.length === 0) return Effect.void;
+    if (pending.length === 0) return;
     const blockedBy = sendQueue.blockedBy(pending[0]!.peer.id);
     if (blockedBy) {
       pending = pending.map((send) =>

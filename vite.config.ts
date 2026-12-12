@@ -1,3 +1,4 @@
+import { antipattern, correctness } from '@effect/tsgo/oxlint-presets';
 import { widgetSandbox } from '@telegram/widget-sandbox/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite-plus';
@@ -89,12 +90,18 @@ export default defineConfig({
     },
   },
   lint: {
+    extends: [correctness, antipattern],
     ignorePatterns: ['coverage/**', 'dist/**', 'test-results/**'],
     plugins: ['typescript', 'unicorn', 'oxc', 'effecttsgo'],
     jsPlugins: effectwebLint.jsPlugins,
-    options: { typeAware: true, typeCheck: true },
+    options: { ...effectwebLint.options, typeAware: true, typeCheck: true },
     rules: {
       ...effectwebLint.rules,
+      'effecttsgo/unstable-api-usage': 'off',
+      'effecttsgo/global-error-in-effect-catch': 'off',
+      'effecttsgo/global-error-in-effect-failure': 'off',
+      'effecttsgo/unknown-in-effect-catch': 'off',
+      'effecttsgo/lazy-effect': 'off',
       'effecttsgo/missing-effect-context': 'error',
       'effecttsgo/missing-effect-error': 'error',
       'effecttsgo/missing-layer-context': 'error',

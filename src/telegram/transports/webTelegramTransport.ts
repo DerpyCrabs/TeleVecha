@@ -2101,21 +2101,13 @@ export const createWebTelegramTransport = Effect.fn('telegram.webTransport.make'
         createMtprotoError('protocol', 'Telegram returned no background image bytes.'),
       );
     if (document.mimeType === 'application/x-tgwallpattern') {
-      return yield* Effect.sync(() => {
-        return new Blob([gunzipSync(bytes)], { type: 'image/svg+xml' });
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            return yield* Effect.fail(
-              createMtprotoError(
-                'protocol',
-                'Telegram returned an invalid TGV wallpaper pattern.',
-                { cause: error },
-              ),
-            );
+      return yield* Effect.try({
+        try: () => new Blob([gunzipSync(bytes)], { type: 'image/svg+xml' }),
+        catch: (cause) =>
+          createMtprotoError('protocol', 'Telegram returned an invalid TGV wallpaper pattern.', {
+            cause,
           }),
-        ),
-      );
+      });
     }
     return new Blob([bytes as BlobPart], { type: document.mimeType || 'image/jpeg' });
   });

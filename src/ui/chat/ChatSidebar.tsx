@@ -18,6 +18,7 @@ import { FolderSettings } from '../folders/FolderSettings';
 import { Dialog } from '../shared/Dialog';
 import FolderCog from '@effectweb/lucide/icons/folder-cog';
 import { list, component, domBinding, domMount, sequence, view } from 'effectweb';
+import { memoProjection } from 'effectweb/advanced';
 import { cachedLoad } from '../shared/cachedLoad';
 import { Effect } from 'effect';
 import type { ChatSummary } from '../../domain/models';
@@ -371,6 +372,77 @@ function indexDialogs(dialogs: readonly TelegramDialog[]): ReadonlyMap<string, T
   return index;
 }
 
+const runInBackground = (task: Promise<unknown>) => {
+  void task.catch(() => undefined);
+};
+
+const positionedChat = memoProjection((chat: ChatSummary, position: number) => ({
+  id: chat.id,
+  chat,
+  position,
+}));
+
+const archiveSummary = memoProjection((chats: readonly ChatSummary[]) => {
+  const archived = chats.filter((chat) => chat.archived);
+  const unread = archived.reduce((total, chat) => total + normalizeUnreadCount(chat.unread), 0);
+  return {
+    count: archived.length,
+    unread,
+    muted: unread > 0 && !archived.some((chat) => chat.unread > 0 && !chat.muted),
+  };
+});
+
+const matchingChats = memoProjection(
+  (
+    chats: readonly ChatSummary[],
+    query: string,
+    filter: ChatFilter,
+    selectedFolder: TelegramChatFolder | undefined,
+    dialogsById: ChatSidebarState['dialogsById'],
+  ) => {
+    const term = query.trim().toLocaleLowerCase();
+    return chats
+      .filter((chat) => {
+        const matchesQuery =
+          !term ||
+          `${chat.title} ${chat.username ?? ''} ${chat.preview}`.toLocaleLowerCase().includes(term);
+        if (selectedFolder) {
+          const dialog = dialogsById.get(chat.id);
+          return Boolean(matchesQuery && dialog && folderContains(selectedFolder, dialog));
+        }
+        const matchesArchive = filter === 'archived' ? Boolean(chat.archived) : !chat.archived;
+        const matchesFilter =
+          filter === 'all' ||
+          (filter === 'unread' && (chat.unread > 0 || chat.unreadMark)) ||
+          (filter === 'groups' && chat.kind === 'group') ||
+          filter === 'archived';
+        return matchesQuery && matchesArchive && matchesFilter;
+      })
+      .sort((left, right) => {
+        if (!selectedFolder) return 0;
+        const l = selectedFolder.pinned.findIndex((peer) => peer.id === left.id),
+          r = selectedFolder.pinned.findIndex((peer) => peer.id === right.id);
+        return (l < 0 ? Infinity : l) - (r < 0 ? Infinity : r);
+      });
+  },
+);
+
+const matchingPeers = memoProjection(
+  (
+    filteredChats: readonly ChatSummary[],
+    peerResults: readonly TelegramPeerSearchResult[],
+    filter: ChatFilter,
+  ) => {
+    const localIds = new Set(filteredChats.map(({ id }) => id));
+    return peerResults.filter(
+      (result) =>
+        !localIds.has(result.peer.id) &&
+        filter !== 'unread' &&
+        (filter !== 'groups' || result.category === 'group'),
+    );
+  },
+);
+
 export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSidebarMessage>(
   {
     init: (props) => ({
@@ -465,10 +537,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
   },
   view((model, send) => {
     const props = model.props;
-    const runInBackground = (task: Promise<unknown>) => {
-      void task.catch(() => undefined);
-    };
-    const compact = () => props.layout.compact && !props.layout.mobileOpen;
+    const compact = props.layout.compact && !props.layout.mobileOpen;
     const archiveOpen = () => model.filter === 'archived';
     const peerResults = model.peers;
     const searchingPeers = model.peersLoading;
@@ -478,45 +547,16 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
         ? model.dialogsById.get(model.contextMenu.chatId)?.userDetails
         : undefined) ?? model.contextUser;
     const peerResource = { refetch: () => send({ type: 'RetrySearch' }) };
-    const archivedChats = (() => props.chats.filter((chat) => chat.archived))();
-    const archivedUnreadCount = (() =>
-      archivedChats.reduce((total, chat) => total + normalizeUnreadCount(chat.unread), 0))();
-    const archivedUnreadMuted = (() =>
-      archivedUnreadCount > 0 && !archivedChats.some((chat) => chat.unread > 0 && !chat.muted))();
+    const archive = archiveSummary(props.chats);
     const selectedFolder = model.folders.find((folder) => `folder:${folder.id}` === model.filter);
-    const filteredChats = (() => {
-      const term = model.query.trim().toLocaleLowerCase();
-      return props.chats.filter((chat) => {
-        const matchesQuery =
-          !term ||
-          `${chat.title} ${chat.username ?? ''} ${chat.preview}`.toLocaleLowerCase().includes(term);
-        if (selectedFolder) {
-          const dialog = model.dialogsById.get(chat.id);
-          return Boolean(matchesQuery && dialog && folderContains(selectedFolder, dialog));
-        }
-        const matchesArchive = archiveOpen() ? Boolean(chat.archived) : !chat.archived;
-        const matchesFilter =
-          model.filter === 'all' ||
-          (model.filter === 'unread' && (chat.unread > 0 || chat.unreadMark)) ||
-          (model.filter === 'groups' && chat.kind === 'group') ||
-          model.filter === 'archived';
-        return matchesQuery && matchesArchive && matchesFilter;
-      });
-    })().sort((left, right) => {
-      if (!selectedFolder) return 0;
-      const l = selectedFolder.pinned.findIndex((peer) => peer.id === left.id),
-        r = selectedFolder.pinned.findIndex((peer) => peer.id === right.id);
-      return (l < 0 ? Infinity : l) - (r < 0 ? Infinity : r);
-    });
-    const visiblePeerResults = (() => {
-      const localIds = new Set(filteredChats.map(({ id }) => id));
-      return peerResults.filter(
-        (result) =>
-          !localIds.has(result.peer.id) &&
-          model.filter !== 'unread' &&
-          (model.filter !== 'groups' || result.category === 'group'),
-      );
-    })();
+    const filteredChats = matchingChats(
+      props.chats,
+      model.query,
+      model.filter,
+      selectedFolder,
+      model.dialogsById,
+    );
+    const visiblePeerResults = matchingPeers(filteredChats, peerResults, model.filter);
     const virtualRange = (() => {
       const count = filteredChats.length;
       if (count <= CHAT_LIST_VIRTUALIZATION_THRESHOLD) return { start: 0, end: count };
@@ -529,14 +569,16 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
     })();
     const virtualChats = (() => {
       const { start, end } = virtualRange;
-      return filteredChats.slice(start, end);
+      return filteredChats
+        .slice(start, end)
+        .map((chat, index) => positionedChat(chat, start + index + 1));
     })();
     return (
       <aside
         class="chat-sidebar relative flex min-h-0 min-w-0 flex-col border-r border-line bg-panel"
-        classList={{ compact: compact(), 'mobile-open': props.layout.mobileOpen }}
+        classList={{ compact: compact, 'mobile-open': props.layout.mobileOpen }}
         data-testid="chat-sidebar"
-        data-compact={compact() ? 'true' : 'false'}
+        data-compact={compact ? 'true' : 'false'}
         role={props.layout.mobileOpen && props.layout.viewportWidth <= 650 ? 'dialog' : undefined}
         aria-modal={
           props.layout.mobileOpen && props.layout.viewportWidth <= 650 ? 'true' : undefined
@@ -554,11 +596,11 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
           )}
           class="sidebar-header flex h-[3.6rem] items-center gap-3 px-4"
           classList={{
-            hidden: compact() && !archiveOpen(),
-            '!justify-center !px-0': compact() && archiveOpen(),
+            hidden: compact && !archiveOpen(),
+            '!justify-center !px-0': compact && archiveOpen(),
           }}
         >
-          {compact() && archiveOpen() ? (
+          {compact && archiveOpen() ? (
             <button
               class="icon-button shrink-0"
               aria-label="Back to chats"
@@ -572,7 +614,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
           ) : null}
           <label
             class="flex min-w-0 flex-1 items-center gap-2 rounded-[0.65rem] border border-transparent bg-surface px-3 py-2 text-muted focus-within:border-[color-mix(in_srgb,var(--accent)_60%,transparent)] focus-within:shadow-[0_0_0_3px_var(--accent-soft)] [&>input]:min-w-0 [&>input]:flex-1 [&>input]:border-0 [&>input]:bg-transparent [&>input]:text-[0.82rem] [&>input]:text-ink [&>input]:outline-0"
-            classList={{ hidden: compact() && archiveOpen() }}
+            classList={{ hidden: compact && archiveOpen() }}
           >
             <Search size={16} />
             <input
@@ -587,13 +629,13 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
         <div
           class="flex min-w-0 items-center gap-1 px-3 pb-2 text-xs font-medium text-muted"
           classList={{
-            hidden: compact() && !model.folders.length,
-            '!flex-col !px-0 !gap-0': compact(),
+            hidden: compact && !model.folders.length,
+            '!flex-col !px-0 !gap-0': compact,
           }}
         >
           <div
             class="chat-filters flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-            classList={{ '!flex-col !flex-none': compact() }}
+            classList={{ '!flex-col !flex-none': compact }}
             use={filterEdges}
             onWheel={scrollFilters}
           >
@@ -602,7 +644,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                 class="shrink-0 rounded-full px-2.5 py-1.5 transition-colors duration-150 focus-visible:outline-offset-[-2px]"
                 classList={{
                   'text-[var(--accent)]': model.filter === value,
-                  '!grid !size-11 place-items-center !p-0': compact(),
+                  '!grid !size-11 place-items-center !p-0': compact,
                   'hover:bg-[var(--surface-hover)]': model.filter !== value,
                 }}
                 title={filterLabels[value]}
@@ -610,7 +652,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                 aria-pressed={model.filter === value}
                 onClick={() => send({ type: 'Filter', value: value })}
               >
-                {compact() ? (
+                {compact ? (
                   value === 'all' ? (
                     <MessagesSquare size={20} />
                   ) : value === 'unread' ? (
@@ -630,14 +672,14 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                 class="shrink-0 rounded-full px-2.5 py-1.5 transition-colors duration-150 focus-visible:outline-offset-[-2px]"
                 classList={{
                   'text-[var(--accent)]': model.filter === `folder:${folder.id}`,
-                  '!grid !size-11 place-items-center !p-0': compact(),
+                  '!grid !size-11 place-items-center !p-0': compact,
                 }}
                 title={folder.title}
                 aria-label={folder.title}
                 aria-pressed={model.filter === `folder:${folder.id}`}
                 onClick={() => send({ type: 'Filter', value: `folder:${folder.id}` })}
               >
-                {compact()
+                {compact
                   ? folder.emoticon || folder.title.slice(0, 2)
                   : `${folder.emoticon ?? ''} ${folder.title}`}
               </button>
@@ -653,10 +695,10 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
           </button>
         </div>
 
-        {compact() && model.filter === 'all' && archivedChats.length > 0 ? (
+        {compact && model.filter === 'all' && archive.count > 0 ? (
           <button
             class="chat-row archived-chats-row relative flex h-16 w-full items-center justify-center border-0 bg-transparent py-[0.55rem] text-inherit transition-colors duration-150 hover:bg-[var(--surface-subtle)]"
-            aria-label={`Archived chats, ${archivedChats.length} ${archivedChats.length === 1 ? 'chat' : 'chats'}${archivedUnreadCount > 0 ? `, ${describeUnreadCount(archivedUnreadCount)}` : ''}`}
+            aria-label={`Archived chats, ${archive.count} ${archive.count === 1 ? 'chat' : 'chats'}${archive.unread > 0 ? `, ${describeUnreadCount(archive.unread)}` : ''}`}
             onClick={() => {
               send({ type: 'Filter', value: 'archived' });
               send({ type: 'ContextMenu', value: undefined });
@@ -665,7 +707,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
             <div class="grid size-[2.65rem] shrink-0 place-items-center rounded-full bg-[color-mix(in_srgb,var(--accent)_82%,#26303b)] text-white">
               <Archive size={19} />
             </div>
-            <UnreadBadge count={archivedUnreadCount} muted={archivedUnreadMuted} compact />
+            <UnreadBadge count={archive.unread} muted={archive.muted} compact />
           </button>
         ) : null}
 
@@ -679,7 +721,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
             send,
           })}
           class="scroll-area min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          classList={{ '!px-0 pt-2': compact() }}
+          classList={{ '!px-0 pt-2': compact }}
           data-testid="chat-list"
           onScroll={(event) => {
             send({ type: 'ListScrollTop', value: event.currentTarget.scrollTop });
@@ -692,7 +734,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
               style={{ height: `${virtualRange.start * CHAT_ROW_HEIGHT}px` }}
             />
           ) : null}
-          {list(idRows(virtualChats), (chat, virtualIndex) => (
+          {list(idRows(virtualChats), ({ chat, position }) => (
             <a
               href={chatHref(chat.id)}
               draggable={false}
@@ -700,7 +742,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
               class="chat-row relative flex h-16 w-full items-center gap-3 rounded-[0.55rem] border-0 bg-transparent px-[0.65rem] py-2.5 text-inherit transition-colors duration-150 hover:bg-[var(--surface-subtle)]"
               classList={{
                 active: chat.id === props.activeChatId,
-                '!justify-center !gap-0 !rounded-none !px-0 !py-[0.55rem]': compact(),
+                '!justify-center !gap-0 !rounded-none !px-0 !py-[0.55rem]': compact,
               }}
               onClick={(event) => {
                 if (
@@ -731,7 +773,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
               }}
               aria-label={`${chat.title}, ${chat.preview}${chat.lastMessageStatus ? `, last message ${chat.lastMessageStatus}` : ''}${normalizeUnreadCount(chat.unread) > 0 ? `, ${describeUnreadCount(chat.unread)}` : ''}${chat.muted ? ', muted' : ''}`}
               aria-current={chat.id === props.activeChatId ? 'true' : undefined}
-              aria-posinset={virtualRange.start + virtualIndex + 1}
+              aria-posinset={position}
               aria-setsize={filteredChats.length}
             >
               <Avatar
@@ -742,7 +784,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                 loadCached={() => props.media.loadAvatar(chat.id, true)}
                 load={props.online ? () => props.media.loadAvatar(chat.id) : undefined}
               />
-              {compact() ? (
+              {compact ? (
                 <>
                   <UnreadBadge
                     count={chat.unread}
@@ -757,7 +799,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                   />
                 </>
               ) : null}
-              <span class="min-w-0 flex-1 text-left" classList={{ hidden: compact() }}>
+              <span class="min-w-0 flex-1 text-left" classList={{ hidden: compact }}>
                 <span class="flex items-baseline justify-between gap-3">
                   <span class="truncate text-[14px] font-semibold">{chat.title}</span>
                   <span class="shrink-0 text-[11px] text-[var(--muted)]">{chat.time}</span>
@@ -805,7 +847,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                 <button
                   class="chat-row relative flex h-16 w-full items-center gap-3 rounded-[0.55rem] border-0 bg-transparent px-[0.65rem] py-2.5 text-inherit transition-colors duration-150 hover:bg-[var(--surface-subtle)]"
                   classList={{
-                    '!justify-center !gap-0 !rounded-none !px-0 !py-[0.55rem]': compact(),
+                    '!justify-center !gap-0 !rounded-none !px-0 !py-[0.55rem]': compact,
                   }}
                   data-testid="peer-search-result"
                   aria-label={`${result.title}, ${result.category}`}
@@ -841,7 +883,7 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
                         : undefined
                     }
                   />
-                  <span class="min-w-0 flex-1 text-left" classList={{ hidden: compact() }}>
+                  <span class="min-w-0 flex-1 text-left" classList={{ hidden: compact }}>
                     <span class="block truncate text-[14px] font-semibold">{result.title}</span>
                     <span class="mt-1 block truncate text-[13px] text-[var(--muted)]">
                       {result.username ? `@${result.username} · ` : ''}
@@ -1013,17 +1055,17 @@ export const ChatSidebar = component<ChatSidebarProps, ChatSidebarState, ChatSid
         ) : null}
         <footer
           class="sidebar-settings-footer flex shrink-0 border-t border-line px-3 py-[0.55rem]"
-          classList={{ '!px-0': compact() }}
+          classList={{ '!px-0': compact }}
         >
           <button
             class="flex min-h-11 w-full items-center gap-[0.65rem] rounded-[0.55rem] border-0 bg-transparent px-[0.7rem] py-[0.6rem] text-left text-muted hover:bg-[var(--surface-hover)] hover:text-ink"
-            classList={{ '!justify-center !rounded-none !px-0': compact() }}
+            classList={{ '!justify-center !rounded-none !px-0': compact }}
             popovertarget="sidebar-main-menu"
             aria-label="Open main menu"
             title="Menu"
           >
             <Menu size={20} />
-            <span classList={{ hidden: compact() }}>Menu</span>
+            <span classList={{ hidden: compact }}>Menu</span>
           </button>
           <nav
             id="sidebar-main-menu"

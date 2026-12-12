@@ -1,4 +1,15 @@
+import { Schema } from 'effect';
 import { program, modelOwner } from 'effectweb';
+import { messages } from 'effectweb/advanced';
+
+const Layout = messages({
+  DetailsOpen: { value: Schema.Boolean },
+  MobileOpen: { value: Schema.Boolean },
+  ViewportWidth: { value: Schema.Finite },
+  Width: { value: Schema.Finite },
+  Resizing: { value: Schema.Boolean },
+});
+
 const WIDTH_STORAGE_KEY = 'televecha:left-sidebar-width';
 const DETAILS_STORAGE_KEY = 'televecha:details-open';
 const DEFAULT_WIDTH = 320;
@@ -34,13 +45,7 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
     width: number;
     resizing: boolean;
   };
-  type SidebarLayoutMessage =
-    | { type: 'DetailsOpen'; value: boolean }
-    | { type: 'ViewportWidth'; value: number }
-    | { type: 'MobileOpen'; value: boolean }
-    | { type: 'Width'; value: number }
-    | { type: 'Resizing'; value: boolean };
-  const state = program<SidebarLayoutModel, SidebarLayoutMessage>({
+  const state = program<SidebarLayoutModel, typeof Layout.Type>({
     initial: {
       detailsOpen: window.innerWidth > 1100 && storedDetailsOpen(),
       viewportWidth: window.innerWidth,
@@ -49,12 +54,16 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
       resizing: false,
     },
     update: (model, message) => {
-      switch (message.type) {
+      switch (message._tag) {
         case 'DetailsOpen':
           return {
             model: Object.is(model.detailsOpen, message.value)
               ? model
-              : { ...model, detailsOpen: message.value },
+              : {
+                  ...model,
+                  detailsOpen: message.value,
+                  mobileOpen: !message.value && model.mobileOpen,
+                },
           };
         case 'ViewportWidth':
           return {
@@ -66,7 +75,11 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
           return {
             model: Object.is(model.mobileOpen, message.value)
               ? model
-              : { ...model, mobileOpen: message.value },
+              : {
+                  ...model,
+                  mobileOpen: message.value,
+                  detailsOpen: !message.value && model.detailsOpen,
+                },
           };
         case 'Width':
           return {
@@ -92,8 +105,7 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
   const compact = () => effectiveWidth() <= COMPACT_WIDTH;
   const updateDetailsOpen = (open: boolean) => {
     options.captureConversationAnchor();
-    state.send({ type: 'DetailsOpen', value: open });
-    if (open) state.send({ type: 'MobileOpen', value: false });
+    state.send(Layout.create.DetailsOpen({ value: open }));
     try {
       localStorage.setItem(DETAILS_STORAGE_KEY, String(open));
     } catch {
@@ -101,12 +113,11 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
     }
   };
   const toggleMobile = () => {
-    state.send({ type: 'MobileOpen', value: ((open) => !open)(state.model().mobileOpen) });
-    state.send({ type: 'DetailsOpen', value: false });
+    state.send(Layout.create.MobileOpen({ value: !state.model().mobileOpen }));
   };
   const saveWidth = (nextWidth: number) => {
     const next = Math.min(clampWidth(nextWidth), responsiveMaxWidth());
-    state.send({ type: 'Width', value: next });
+    state.send(Layout.create.Width({ value: next }));
     try {
       localStorage.setItem(WIDTH_STORAGE_KEY, String(next));
     } catch {
@@ -121,10 +132,10 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
     const startWidth = effectiveWidth();
     let pendingWidth = startWidth;
     let frame: number | undefined;
-    state.send({ type: 'Resizing', value: true });
+    state.send(Layout.create.Resizing({ value: true }));
     const renderWidth = () => {
       frame = undefined;
-      state.send({ type: 'Width', value: pendingWidth });
+      state.send(Layout.create.Width({ value: pendingWidth }));
     };
     const move = (moveEvent: PointerEvent) => {
       pendingWidth = Math.min(
@@ -135,9 +146,8 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
     };
     const finish = () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
-      renderWidth();
       saveWidth(pendingWidth);
-      state.send({ type: 'Resizing', value: false });
+      state.send(Layout.create.Resizing({ value: false }));
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
@@ -165,20 +175,23 @@ export function createSidebarLayout(options: { captureConversationAnchor: () => 
   scope.own(() => stopResize?.());
   const actions = {
     setDetailsOpen: (value: boolean | ((previous: boolean) => boolean)) =>
-      state.send({
-        type: 'DetailsOpen',
-        value: typeof value === 'function' ? value(state.model().detailsOpen) : value,
-      }),
+      state.send(
+        Layout.create.DetailsOpen({
+          value: typeof value === 'function' ? value(state.model().detailsOpen) : value,
+        }),
+      ),
     setViewportWidth: (value: number | ((previous: number) => number)) =>
-      state.send({
-        type: 'ViewportWidth',
-        value: typeof value === 'function' ? value(state.model().viewportWidth) : value,
-      }),
+      state.send(
+        Layout.create.ViewportWidth({
+          value: typeof value === 'function' ? value(state.model().viewportWidth) : value,
+        }),
+      ),
     setMobileOpen: (value: boolean | ((previous: boolean) => boolean)) =>
-      state.send({
-        type: 'MobileOpen',
-        value: typeof value === 'function' ? value(state.model().mobileOpen) : value,
-      }),
+      state.send(
+        Layout.create.MobileOpen({
+          value: typeof value === 'function' ? value(state.model().mobileOpen) : value,
+        }),
+      ),
     updateDetailsOpen,
     toggleMobile,
     startResize,
